@@ -19,6 +19,9 @@
 #endif
 #include <HidlUtils.h>
 #include <log/log.h>
+#include <sys/system_properties.h>
+
+#include <cstring>
 
 #include "util/CoreUtils.h"
 
@@ -392,6 +395,25 @@ namespace xsd {
 using namespace ::android::audio::policy::configuration::CPP_VERSION;
 }
 
+namespace {
+
+// Some legacy vendor audio HALs were built against QCOM's private definition
+// of AUDIO_OUTPUT_FLAG_INCALL_MUSIC (0x80000000) before it became part of the
+// public audio HAL flags (0x10000). Translate the flag only when the device
+// opts in via a vendor property.
+constexpr const char* kLegacyIncallMusicFlagProp =
+        "ro.vendor.audio.legacy_incall_music_flag";
+constexpr audio_output_flags_t kLegacyIncallMusicFlag =
+        static_cast<audio_output_flags_t>(0x80000000u);
+
+bool useLegacyIncallMusicFlag() {
+    char value[PROP_VALUE_MAX] = {};
+    return __system_property_get(kLegacyIncallMusicFlagProp, value) > 0 &&
+            (std::strcmp(value, "1") == 0 || std::strcmp(value, "true") == 0);
+}
+
+}  // namespace
+
 status_t CoreUtils::audioInputFlagsFromHal(audio_input_flags_t halFlagMask,
                                            AudioInputFlags* flags) {
     status_t status = NO_ERROR;
@@ -434,6 +456,13 @@ status_t CoreUtils::audioOutputFlagsFromHal(audio_output_flags_t halFlagMask,
                                             AudioOutputFlags* flags) {
     status_t status = NO_ERROR;
     std::vector<AudioInOutFlag> result;
+    if (useLegacyIncallMusicFlag() &&
+        (halFlagMask & kLegacyIncallMusicFlag) != AUDIO_OUTPUT_FLAG_NONE) {
+        AudioInOutFlag flagStr = audio_output_flag_to_string(AUDIO_OUTPUT_FLAG_INCALL_MUSIC);
+        result.push_back(flagStr);
+        halFlagMask = static_cast<audio_output_flags_t>(
+                halFlagMask & static_cast<audio_output_flags_t>(~kLegacyIncallMusicFlag));
+    }
     for (uint32_t bit = 0; halFlagMask != 0 && bit < sizeof(audio_output_flags_t) * 8; ++bit) {
         audio_output_flags_t flag = static_cast<audio_output_flags_t>(1u << bit);
         if ((flag & halFlagMask) == flag) {
@@ -464,6 +493,13 @@ status_t CoreUtils::audioOutputFlagsToHal(const AudioOutputFlags& flags,
             ALOGE("Unknown audio output flag \"%s\"", flag.c_str());
             status = BAD_VALUE;
         }
+    }
+    if (useLegacyIncallMusicFlag() &&
+        (*halFlagMask & AUDIO_OUTPUT_FLAG_INCALL_MUSIC) != AUDIO_OUTPUT_FLAG_NONE) {
+        *halFlagMask = static_cast<audio_output_flags_t>(
+                (*halFlagMask & static_cast<audio_output_flags_t>(
+                        ~AUDIO_OUTPUT_FLAG_INCALL_MUSIC)) |
+                kLegacyIncallMusicFlag);
     }
     return status;
 }
